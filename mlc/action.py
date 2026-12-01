@@ -414,7 +414,8 @@ class Action:
         elif i.get('tags'):
             item_tags = i['tags']
         else:
-            if i.get('target_name', self.action_type) != "cache":
+            if i.get('target_name', self.action_type) not in (
+                    "cache", "experiment"):
                 return {'return': 1, 'error': 'Item not given for rm action'}
             else:
                 inp['fetch_all'] = True
