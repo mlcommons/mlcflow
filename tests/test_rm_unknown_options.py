@@ -21,6 +21,13 @@ class TestRmUnknownOptions(unittest.TestCase):
             self.assertIn('--uid', res['error'])
             self.assertIn('Nothing was removed', res['error'])
 
+    def test_item_repo_is_rejected_because_rm_does_not_forward_it(self):
+        for target in ["cache", "experiment"]:
+            res = self.action.rm(
+                {'item_repo': 'some-repo', 'f': True, 'target_name': target})
+            self.assertEqual(res['return'], 1)
+            self.assertIn('--item_repo', res['error'])
+
     def test_experiment_rm_by_artifact_reaches_search(self):
         searched = []
         self.action.search = lambda inp: searched.append(inp) or {

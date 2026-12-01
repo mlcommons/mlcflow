@@ -370,7 +370,7 @@ class Action:
         }
 
     RM_ALLOWED_KEYS = {
-        'item', 'artifact', 'details', 'tags', 'f', 'all', 'item_repo',
+        'item', 'artifact', 'details', 'tags', 'f', 'all',
         'target_name', 'action', 'target', 'automation', 'mlc_run_cmd',
         'mlc_input_file', 'quiet', 'out', 'v', 'verbose', 's', 'silent',
     }
