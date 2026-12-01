@@ -369,6 +369,12 @@ class Action:
             "repo": repo
         }
 
+    RM_ALLOWED_KEYS = {
+        'item', 'artifact', 'details', 'tags', 'f', 'all',
+        'target_name', 'action', 'target', 'automation', 'mlc_run_cmd',
+        'mlc_input_file', 'quiet', 'out', 'v', 'verbose', 's', 'silent',
+    }
+
     def rm(self, i):
         """
         Removes an item from the repository.
@@ -383,6 +389,18 @@ class Action:
         Returns:
             dict: Result of the operation with 'return' code and error/message if applicable.
         """
+        # An ignored filter can widen the match to everything, so refuse it.
+        unknown = sorted(set(i) - self.RM_ALLOWED_KEYS)
+        if unknown:
+            target_name = i.get('target_name', self.action_type)
+            return {
+                'return': 1,
+                'error': (
+                    f"Unsupported option(s) for rm {target_name}: "
+                    f"{', '.join('--' + k for k in unknown)}. Nothing was removed. "
+                    f"Use --tags=<tags> or pass the alias/UID positionally, "
+                    f"e.g. `mlc rm {target_name} <uid>`.")}
+
         inp = {}
 
         # Parse item details
@@ -396,7 +414,8 @@ class Action:
         elif i.get('tags'):
             item_tags = i['tags']
         else:
-            if i.get('target_name', self.action_type) != "cache":
+            if i.get('target_name', self.action_type) not in (
+                    "cache", "experiment"):
                 return {'return': 1, 'error': 'Item not given for rm action'}
             else:
                 inp['fetch_all'] = True

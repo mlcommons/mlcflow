@@ -75,8 +75,6 @@ class ExperimentAction(Action):
 
         """
         i['target_name'] = "experiment"
-        if not i.get('tags') and not i.get('item') and not i.get('details'):
-            i['fetch_all'] = True
         return self.parent.rm(i)
 
     def show(self, args):

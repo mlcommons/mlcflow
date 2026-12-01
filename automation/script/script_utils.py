@@ -407,6 +407,8 @@ def install_packages(packages):
         return
     print(f"Installing missing packages: {', '.join(packages)}")
     subprocess.check_call([sys.executable, "-m", "pip", "install", *packages])
+    # Stale finder caches would otherwise hide the new packages.
+    importlib.invalidate_caches()
 
 
 def get_imported_modules(py_file_path):
