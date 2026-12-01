@@ -57,6 +57,18 @@ jobs:
           app-id: ${{ secrets.MLC_AUTOMATIONS_APP_ID }}
           private-key: ${{ secrets.MLC_AUTOMATIONS_PRIVATE_KEY }}
 
+      - name: Resolve the App's bot identity
+        id: bot
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          slug: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          # GitHub links a noreply address by the numeric id inside it and ignores
+          # the name, so the App's bot user id has to be looked up, not written down.
+          id=$(gh api "/users/${slug}%5Bbot%5D" --jq .id)
+          echo "name=${slug}[bot]" >> "$GITHUB_OUTPUT"
+          echo "email=${id}+${slug}[bot]@users.noreply.github.com" >> "$GITHUB_OUTPUT"
+
       - name: Validate workflow_dispatch source
         if: github.event_name == 'workflow_dispatch'
         run: |
@@ -143,8 +155,8 @@ jobs:
 
           printf '%s\n' "${new_version}" > VERSION
 
-          git config user.name "mlc-automations"
-          git config user.email "3246381+mlc-automations@users.noreply.github.com"
+          git config user.name "${{ steps.bot.outputs.name }}"
+          git config user.email "${{ steps.bot.outputs.email }}"
 
           if git diff --quiet -- VERSION; then
             echo "VERSION already set to ${new_version}; tagging the current main HEAD."
