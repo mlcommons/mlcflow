@@ -39,6 +39,8 @@ class Index:
             "experiment": os.path.join(repos_path, "index_experiment.json")
         }
         self.indices = {key: [] for key in self.index_files.keys()}
+        # uid -> serialized entry as last seen on disk, to detect own changes
+        self._synced = {key: {} for key in self.index_files.keys()}
         self.modified_times_file = os.path.join(
             repos_path, "modified_times.json")
         self.modified_times = self._load_modified_times()
@@ -118,24 +120,38 @@ class Index:
         except Exception as e:
             logger.error(f"Error saving modified times: {e}")
 
+    @staticmethod
+    def _serialize(entry):
+        return json.dumps(entry, sort_keys=True, cls=CustomJSONEncoder)
+
+    def _read_index_file(self, folder_type):
+        """
+        Return (entries, synced) from disk. The caller must hold the file lock.
+        """
+        with open(self.index_files[folder_type], "r") as f:
+            entries = json.load(f)
+        synced = {e["uid"]: self._serialize(e) for e in entries}
+        # Convert repo dicts back into Repo objects
+        for item in entries:
+            if isinstance(item.get("repo"), dict):
+                item["repo"] = Repo(**item["repo"])
+        return entries, synced
+
     def _load_existing_index(self):
         """
         Load previously saved index to allow incremental updates.
         """
         for folder_type, file_path in self.index_files.items():
             lock_file = file_path + ".lock"
+            self._synced[folder_type] = {}
             try:
                 with self._file_lock_with_incremental_timeout(lock_file):
                     # logger.debug(f"Lock acquired at {lock_file} for Loading Index for {folder_type}")
 
                     if os.path.exists(file_path):
                         # logger.info(f"Loading existing index for {folder_type}")
-                        with open(file_path, "r") as f:
-                            self.indices[folder_type] = json.load(f)
-                        # Convert repo dicts back into Repo objects
-                        for item in self.indices[folder_type]:
-                            if isinstance(item.get("repo"), dict):
-                                item["repo"] = Repo(**item["repo"])
+                        self.indices[folder_type], self._synced[folder_type] = (
+                            self._read_index_file(folder_type))
                     else:
                         self.indices[folder_type] = []
 
@@ -498,22 +514,21 @@ class Index:
 
     def _save_indices(self):
         """
-        Save the indices to JSON files.
+        Apply the changes made by this process to the JSON files, keeping
+        entries written by other processes since they were last read.
 
         Returns:
             None
         """
         # logger.info(self.indices)
-        for folder_type, index_data in self.indices.items():
+        for folder_type in self.indices:
             output_file = self.index_files[folder_type]
             lock_file = output_file + ".lock"
             try:
                 with self._file_lock_with_incremental_timeout(lock_file):
                     # logger.debug(f"Lock acquired at {lock_file} for Saving Index for {folder_type}")
 
-                    with open(output_file, "w") as f:
-                        json.dump(
-                            index_data, f, indent=4, cls=CustomJSONEncoder)
+                    self._merge_and_write(folder_type, output_file)
                     # logger.debug(f"Shared index for {folder_type} saved to {output_file}.")
 
             except Timeout:
@@ -522,6 +537,42 @@ class Index:
             except Exception as e:
                 logger.error(
                     f"Error saving shared index for {folder_type}: {e}")
+
+    def _merge_and_write(self, folder_type, output_file):
+        synced = self._synced[folder_type]
+        current = {e["uid"]: e for e in self.indices[folder_type]}
+        serialized = {uid: self._serialize(e) for uid, e in current.items()}
+        changed = {uid for uid in current
+                   if serialized[uid] != synced.get(uid)}
+        removed = set(synced) - set(current)
+
+        exists = os.path.exists(output_file)
+        if exists and not changed and not removed:
+            return
+
+        on_disk = []
+        if exists:
+            try:
+                on_disk, _ = self._read_index_file(folder_type)
+            except (json.JSONDecodeError, KeyError, TypeError) as e:
+                logger.warning(
+                    f"Rewriting unreadable {folder_type} index: {e}")
+                exists = False
+
+        # Without a readable file there is nothing to merge with
+        own = changed if exists else set(current)
+        merged = {e["uid"]: e for e in on_disk if e["uid"] not in removed}
+        merged.update({uid: current[uid] for uid in current if uid in own})
+        entries = list(merged.values())
+
+        # Serialized before opening so that a failure cannot truncate the file
+        content = json.dumps(entries, indent=4, cls=CustomJSONEncoder)
+        with open(output_file, "w") as f:
+            f.write(content)
+
+        self.indices[folder_type] = entries
+        self._synced[folder_type] = {
+            e["uid"]: self._serialize(e) for e in entries}
 
     def add_repo(self, repo):
         """
