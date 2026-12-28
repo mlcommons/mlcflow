@@ -15,8 +15,8 @@ for _path in (_root, os.path.join(_root, 'automation')):
         sys.path.insert(0, _path)
 
 from script.cache_lock import (  # noqa: E402
-    acquire_cache_lock, cache_lock_path, held_cache_locks, parse_timeout,
-    release_cache_locks)
+    acquire_cache_lock, cache_lock_path, get_lock_times, held_cache_locks,
+    parse_timeout, release_cache_locks)
 
 
 class TestCacheEntryLock(unittest.TestCase):
@@ -24,24 +24,35 @@ class TestCacheEntryLock(unittest.TestCase):
         for value, seconds in ((300, 300), ('90', 90), ('90s', 90),
                                ('10m', 600), ('2H', 7200), ('1d', 86400),
                                (0, 0)):
-            self.assertEqual(parse_timeout(value)['timeout'], seconds)
+            self.assertEqual(parse_timeout('k', value)['timeout'], seconds)
         for value in ('', 'm', '-1', '1.5h', '5 weeks', None, True):
-            self.assertEqual(parse_timeout(value)['return'], 1, value)
+            self.assertEqual(parse_timeout('k', value)['return'], 1, value)
+
+    def test_lock_times(self):
+        def times(**run_state):
+            r = get_lock_times(run_state)
+            return r['timeout'], r['expiration']
+        self.assertEqual(times(), (300, 3600))
+        self.assertEqual(times(cache_lock_timeout='2h'), (7200, 7200))
+        self.assertEqual(times(cache_lock_timeout='2h',
+                               tmp_cache_expiration='10m'), (7200, 600))
+        self.assertIn('tmp_cache_expiration', get_lock_times(
+            {'tmp_cache_expiration': 'x'})['error'])
 
     def test_nested_use_does_not_wait_and_release_allows_reuse(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = cache_lock_path(tmp, ['a', 'b'])
             self.assertEqual(path, cache_lock_path(tmp, ['b', 'a', 'a']))
-            self.assertTrue(acquire_cache_lock(path, 60, MagicMock()))
+            self.assertTrue(acquire_cache_lock(path, 60, 60, MagicMock()))
             start = time.time()
-            self.assertFalse(acquire_cache_lock(path, 60, MagicMock()))
+            self.assertFalse(acquire_cache_lock(path, 60, 60, MagicMock()))
             self.assertLess(time.time() - start, 5)
             other = cache_lock_path(tmp, ['a'])
-            self.assertTrue(acquire_cache_lock(other, 0, MagicMock()))
+            self.assertTrue(acquire_cache_lock(other, 0, 60, MagicMock()))
             release_cache_locks(1)
             self.assertEqual(held_cache_locks(), 1)
             release_cache_locks(0)
-            self.assertTrue(acquire_cache_lock(path, 0, MagicMock()))
+            self.assertTrue(acquire_cache_lock(path, 0, 60, MagicMock()))
             release_cache_locks(0)
 
 
@@ -181,6 +192,8 @@ class TestParallelCacheCreation(unittest.TestCase):
         first.communicate()
         self._finish(second)
         self.assertEqual(len(self._events('end')), 1)
+        self.assertEqual([f for f in os.listdir(os.path.join(
+            self.repos, 'local', 'cache_locks')) if f.endswith('.owner')], [])
         self.assertEqual(len(self._finished_entries()), 1)
 
     def test_timeout_from_meta_creates_a_separate_entry(self):
@@ -191,6 +204,25 @@ class TestParallelCacheCreation(unittest.TestCase):
         self.assertIn('not ready after 1 seconds', out)
         self.assertEqual(len(set(self._events('start'))), 2)
         self.assertEqual(len(self._finished_entries()), 2)
+
+    def test_hung_process_is_not_waited_for_after_expiration(self):
+        flag = os.path.join(self.tmp, 'first')
+        self._tool(0, extra='tmp_cache_expiration: 2',
+                   fail=f'[ -e "{flag}" ] || {{ touch "{flag}"; sleep 90; }}')
+        hung = self._start('tool')
+        self._wait_for_start()
+        time.sleep(2.5)
+        start = time.time()
+        out, = self._finish(self._start('tool'))
+        self.assertIn(f'by pid {hung.pid} on', out)
+        self.assertNotIn('Waiting up to', out)
+        out, = self._finish(self._start('tool'))
+        self.assertNotIn('may be hung', out)
+        self.assertLess(time.time() - start, 30)
+        self.assertEqual(len(set(self._events('start'))), 2)
+        self.assertIsNone(hung.poll())
+        os.killpg(hung.pid, signal.SIGKILL)
+        hung.communicate()
 
     def test_timeout_from_variation(self):
         self._tool(4, extra='cache_lock_timeout: 1\nvariations:\n'
