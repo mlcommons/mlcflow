@@ -221,6 +221,11 @@ class Action:
             self._index = Index(self.repos_path, self.repos)
         return self._index
 
+    def reload_index(self):
+        """Pick up index changes saved by other processes."""
+        if self._index is not None:
+            self._index.reload()
+
     def _item_from_index_entry(self, res, target_name):
         """Create an Item from an index entry and skip entries with invalid meta."""
         it = Item(res['path'], res['repo'])
