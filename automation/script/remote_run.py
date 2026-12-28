@@ -57,7 +57,6 @@ def remote_run(self_module, i):
         return prune_result
 
     run_input = prune_result['new_input']
-    mlc_run_cmd = run_input['mlc_run_cmd']
 
     # print(script_cmd)
     cur_dir = os.getcwd()

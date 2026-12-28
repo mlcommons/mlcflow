@@ -141,6 +141,16 @@ DEP_ENTRY_SCHEMA = {
     "inherit_cache_expiration": BOOL,
     "update_tags_if_env": DICT,
     "update_meta_if_env": LIST,
+
+    # Action used to launch the dependency (default: run) and its options
+    "action": STR,
+    "docker": DICT,
+    "apptainer": DICT,
+    "slurm": DICT,
+    "remote": DICT,
+    "experiment": DICT,
+    "exp": DICT,
+    "skip_reindex": BOOL,
 }
 
 # ─── Variation entry keys ───────────────────────────────────────

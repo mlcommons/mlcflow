@@ -18,6 +18,7 @@ import mlc.utils as utils
 from utils import *
 from script.script_utils import *
 from script.cache_utils import *
+from script.dep_actions import get_dep_action, is_dep_action_key, run_dep_action
 
 
 class ScriptAutomation(Automation):
@@ -3410,33 +3411,46 @@ class ScriptAutomation(Automation):
                         d['cache_expiration'] = run_state.get(
                             'cache_expiration')
 
-                    ii = {
-                        'automation': utils.assemble_object(self.meta['alias'], self.meta['uid']),
-                        'recursion_spaces': recursion_spaces,  # + extra_recursion_spaces,
-                        'recursion': True,
-                        'debug_script_tags': debug_script_tags,
-                        'env': env,
-                        'state': self.state,
-                        'const': self.const.copy(),
-                        'const_state': self.const_state.copy(),
-                        'add_deps_recursive': self.add_deps_recursive,
-                        'time': show_time,
-                        'run_state': new_run_state
+                    placeholder_env = {
+                        **tmp_env, **env, **(d.get('env') or {})}
+                    r = get_dep_action(d, placeholder_env)
+                    if r['return'] > 0:
+                        return r
+                    dep_action = r['action']
 
-                    }
+                    if dep_action != 'run':
+                        r = run_dep_action(
+                            self, d, dep_action, env, placeholder_env)
+                    else:
+                        ii = {
+                            'automation': utils.assemble_object(self.meta['alias'], self.meta['uid']),
+                            'recursion_spaces': recursion_spaces,  # + extra_recursion_spaces,
+                            'recursion': True,
+                            'debug_script_tags': debug_script_tags,
+                            'env': env,
+                            'state': self.state,
+                            'const': self.const.copy(),
+                            'const_state': self.const_state.copy(),
+                            'add_deps_recursive': self.add_deps_recursive,
+                            'time': show_time,
+                            'run_state': new_run_state
 
-                    if 'cache_expiration' in d:
-                        ii['cache_expiration'] = d['cache_expiration']
+                        }
 
-                    for key in ["env", "state", "const", "const_state"]:
-                        ii['local_' + key] = d.get(key, {})
-                        if d.get(key):
-                            d[key] = {}
+                        if 'cache_expiration' in d:
+                            ii['cache_expiration'] = d['cache_expiration']
 
-                    utils.merge_dicts(
-                        {'dict1': ii, 'dict2': d, 'append_lists': True, 'append_unique': True})
+                        for key in ["env", "state", "const", "const_state"]:
+                            ii['local_' + key] = d.get(key, {})
+                            if d.get(key):
+                                d[key] = {}
 
-                    r = self.run(ii)
+                        dep_input = {k: v for k, v in d.items()
+                                     if not is_dep_action_key(k, v)}
+                        utils.merge_dicts(
+                            {'dict1': ii, 'dict2': dep_input, 'append_lists': True, 'append_unique': True})
+
+                        r = self.run(ii)
                     if r['return'] > 0:
                         if is_true(d.get('continue_on_error')):
                             # Warning message is printed by mlcflow
@@ -3445,8 +3459,9 @@ class ScriptAutomation(Automation):
                         else:
                             return r
 
-                    run_state['version_info'] = new_run_state.get(
-                        'version_info')
+                    if dep_action == 'run':
+                        run_state['version_info'] = new_run_state.get(
+                            'version_info')
 
                     # Restore local env
                     env.update(tmp_env)

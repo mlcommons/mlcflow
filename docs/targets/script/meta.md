@@ -69,6 +69,46 @@ Dependencies in a script are specified as a **list of dictionaries**. Each dicti
 
 Any other script meta keys can also be included, which will be passed to the dependent script.
 
+### Dependency Actions
+
+By default a dependency is executed with the `run` action. The `action` key launches it with another script action instead, and the option blocks customize that action.
+
+```yaml
+deps:
+  - tags: run,my-benchmark
+    names:
+      - my-benchmark
+    action: slurm-docker
+    env:
+      MLC_MODEL_NAME: <<<MLC_MODEL_NAME>>>
+    slurm:
+      partition: <<<MLC_SLURM_PARTITION>>>
+      nodes: 1
+    docker:
+      os: ubuntu
+      os_version: "24.04"
+```
+
+- **action** (`string`)  
+  One of `run`, `docker-run`, `apptainer-run`, `experiment-run`, `slurm-run`, `slurm-docker`, `slurm-apptainer`, `slurm-experiment`, `remote-run`, `remote-docker`, `remote-experiment`, `remote-slurm`, `remote-slurm-docker`, `remote-slurm-apptainer`, `remote-slurm-experiment`.
+
+- **docker**, **apptainer**, **slurm**, **remote**, **experiment** (`dictionary`)  
+  Options for the action. Each key maps to the command line option with the matching prefix, e.g. `slurm: {partition: gpu}` is `--slurm_partition=gpu` (`experiment` maps to `--exp_*`). Blocks not used by the selected action are ignored.
+
+- **exp** (`dictionary`)  
+  Inputs to sweep in the experiment actions, e.g. `exp: {threads: [1, 2, 4]}` is `--exp.threads,=1,2,4`.
+
+- **skip_reindex** (`boolean`, default `false`)  
+  After a non-`run` dependency the MLC index is re-read, so that caches it added to the shared MLC repos can be reused by the rest of the script. Set to `true` to skip this, e.g. when the dependency does not write to the shared cache or the cache is very large. Skipped entries are picked up by the next `mlc` command.
+
+`<<<KEY>>>` placeholders are resolved from the env of the parent script; options whose `KEY` is not set are omitted. Everything can be overridden from the command line, e.g. `--adr.my-benchmark.action=docker-run --adr.my-benchmark.docker.os=rhel`.
+
+Differences from a `run` dependency:
+
+- `env` and `state` set by the dependent script are **not** returned to the parent script.
+- `experiment-run` receives the full env of the parent script. All other actions receive only the `env` of the dependency entry and the parent keys matched by its `force_env_keys`.
+- `--fake_run` still launches the dependency; use `skip_if_fake_run: true` to avoid it.
+
 ### Types of Dependencies  
 
 In MLC scripts, there are **four types of dependencies**:

@@ -221,6 +221,11 @@ class Action:
             self._index = Index(self.repos_path, self.repos)
         return self._index
 
+    def invalidate_index(self):
+        """Re-read repos and index from disk on the next lookup."""
+        self.repos = self.load_repos_and_meta() or self.repos
+        self._index = None
+
     def _item_from_index_entry(self, res, target_name):
         """Create an Item from an index entry and skip entries with invalid meta."""
         it = Item(res['path'], res['repo'])
