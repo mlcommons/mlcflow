@@ -20,8 +20,8 @@ from script.script_utils import *
 from script.cache_utils import *
 from script.dep_actions import get_dep_action, is_dep_action_key, run_dep_action
 from script.cache_lock import (
-    DEFAULT_TIMEOUT, acquire_cache_lock, cache_lock_path, held_cache_locks,
-    parse_timeout, release_cache_locks, reload_script_cache)
+    acquire_cache_lock, cache_lock_path, get_lock_times, held_cache_locks,
+    release_cache_locks, reload_script_cache)
 
 
 class ScriptAutomation(Automation):
@@ -972,8 +972,7 @@ class ScriptAutomation(Automation):
 
             if not r['found_cached_scripts'] and not i.get(
                     'only_execute_from_cache'):
-                rx = parse_timeout(
-                    run_state.get('cache_lock_timeout', DEFAULT_TIMEOUT))
+                rx = get_lock_times(run_state)
                 if rx['return'] > 0:
                     return rx
 
@@ -983,7 +982,8 @@ class ScriptAutomation(Automation):
                      if not t.startswith('-')] + [meta['uid']])
                 outer_locks = held_cache_locks()
                 own_cache_entry = acquire_cache_lock(
-                    lock_path, rx['timeout'], logger, self.recursion_spaces)
+                    lock_path, rx['timeout'], rx['expiration'], logger,
+                    self.recursion_spaces)
 
                 if not new_cache_entry:
                     # The entry may have been finished since the first search
@@ -5907,8 +5907,9 @@ def update_state_from_meta(meta, env, state, const, const_state, run_state, i):
     if meta.get('cache_expiration', '') != '':
         run_state['cache_expiration'] = meta['cache_expiration']
 
-    if meta.get('cache_lock_timeout', '') != '':
-        run_state['cache_lock_timeout'] = meta['cache_lock_timeout']
+    for key in ['cache_lock_timeout', 'tmp_cache_expiration']:
+        if meta.get(key, '') != '':
+            run_state[key] = meta[key]
 
     default_env = meta.get('default_env', {})
     for key in default_env:

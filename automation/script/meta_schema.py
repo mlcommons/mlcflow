@@ -55,6 +55,7 @@ TOP_LEVEL_SCHEMA = {
     "can_force_cache": BOOL,
     "cache_expiration": STR,
     "cache_lock_timeout": {*STR, *INT},
+    "tmp_cache_expiration": {*STR, *INT},
     "extra_cache_tags_from_env": LIST,       # list[str]
     "clean_files": LIST,        # list[str]
     "clean_output_files": LIST,        # list[str]
@@ -182,6 +183,7 @@ VARIATION_ENTRY_SCHEMA = {
     "required_disk_space": INT,
     "cache_expiration": {*STR, *INT},
     "cache_lock_timeout": {*STR, *INT},
+    "tmp_cache_expiration": {*STR, *INT},
     "cache": BOOL,
     "force_cache": BOOL,
     "update_meta_if_env": LIST,
