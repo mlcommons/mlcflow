@@ -40,6 +40,9 @@ This page provides a walkthrough of the `meta.yaml` file.
 - **new_state_keys** (`list of strings`)  
   Specifies state keys that should be passed to a parent script when used as a dependency.
 
+- **cache_lock_timeout** (`integer` or `string`, default `300`)  
+  How long to wait when another `mlc` process is already creating the same cache entry, in seconds or with a unit (`90s`, `10m`, `2h`, `1d`). The finished entry is then reused. If the time runs out, a separate cache entry is created. Set it above the usual build time for slow scripts; `0` does not wait. Can also be set in a variation.
+
 - **add_deps_recursive** (`dictionary`)  
   Customizes recursive dependencies with nested `tags` and other attributes.
 

@@ -19,6 +19,9 @@ from utils import *
 from script.script_utils import *
 from script.cache_utils import *
 from script.dep_actions import get_dep_action, is_dep_action_key, run_dep_action
+from script.cache_lock import (
+    DEFAULT_TIMEOUT, acquire_cache_lock, cache_lock_path, held_cache_locks,
+    parse_timeout, release_cache_locks, reload_script_cache)
 
 
 class ScriptAutomation(Automation):
@@ -300,9 +303,11 @@ class ScriptAutomation(Automation):
 
         """
 
-        r = self._run(i)
-
-        return r
+        held = held_cache_locks()
+        try:
+            return self._run(i)
+        finally:
+            release_cache_locks(held)
 
     ############################################################
 
@@ -889,6 +894,7 @@ class ScriptAutomation(Automation):
         cached_meta = {}
 
         remove_tmp_tag = False
+        own_cache_entry = False
         reuse_cached = False
 
         found_cached = False
@@ -929,38 +935,72 @@ class ScriptAutomation(Automation):
         if cache:
             # Checking if any of the found entry in cache_list has
             # matching_tags and is a valid cache_entry
-            r = find_cached_script({'self': self,
-                                    'cache_list': cache_list,
-                                    'extra_recursion_spaces': extra_recursion_spaces,
-                                    'add_deps_recursive': add_deps_recursive,
-                                    'script_tags': script_tags,
-                                    'found_script_tags': found_script_tags,
-                                    'found_script_path': path,
-                                    'customize_code': customize_code,
-                                    'customize_common_input': customize_common_input,
-                                    'variation_tags': variation_tags,
-                                    'variation_tags_string': variation_tags_string,
-                                    'explicit_variation_tags': explicit_variation_tags,
-                                    'version': version,
-                                    'version_min': version_min,
-                                    'version_max': version_max,
-                                    'extra_cache_tags': extra_cache_tags,
-                                    'new_cache_entry': new_cache_entry,
-                                    'meta': meta,
-                                    'env': env,
-                                    'state': state,
-                                    'const': const,
-                                    'const_state': const_state,
-                                    'recursion_spaces': self.recursion_spaces,
-                                    'skip_remembered_selections': skip_remembered_selections,
-                                    'remembered_selections': self.remembered_selections,
-                                    'quiet': quiet,
-                                    'show_time': show_time,
-                                    'logger': self.action_object.logger,
-                                    'run_state': self.init_run_state({})
-                                    })
+            find_input = {
+                'self': self,
+                'cache_list': cache_list,
+                'extra_recursion_spaces': extra_recursion_spaces,
+                'add_deps_recursive': add_deps_recursive,
+                'script_tags': script_tags,
+                'found_script_tags': found_script_tags,
+                'found_script_path': path,
+                'customize_code': customize_code,
+                'customize_common_input': customize_common_input,
+                'variation_tags': variation_tags,
+                'variation_tags_string': variation_tags_string,
+                'explicit_variation_tags': explicit_variation_tags,
+                'version': version,
+                'version_min': version_min,
+                'version_max': version_max,
+                'extra_cache_tags': extra_cache_tags,
+                'new_cache_entry': new_cache_entry,
+                'meta': meta,
+                'env': env,
+                'state': state,
+                'const': const,
+                'const_state': const_state,
+                'recursion_spaces': self.recursion_spaces,
+                'skip_remembered_selections': skip_remembered_selections,
+                'remembered_selections': self.remembered_selections,
+                'quiet': quiet,
+                'show_time': show_time,
+                'logger': self.action_object.logger,
+                'run_state': self.init_run_state({}),
+            }
+            r = find_cached_script(find_input)
             if r['return'] > 0:
                 return r
+
+            if not r['found_cached_scripts'] and not i.get(
+                    'only_execute_from_cache'):
+                rx = parse_timeout(
+                    run_state.get('cache_lock_timeout', DEFAULT_TIMEOUT))
+                if rx['return'] > 0:
+                    return rx
+
+                lock_path = cache_lock_path(
+                    os.path.dirname(self.action_object.local_cache_path),
+                    [t for t in r['cached_tags'] + meta.get('tags', [])
+                     if not t.startswith('-')] + [meta['uid']])
+                outer_locks = held_cache_locks()
+                own_cache_entry = acquire_cache_lock(
+                    lock_path, rx['timeout'], logger, self.recursion_spaces)
+
+                if not new_cache_entry:
+                    # The entry may have been finished since the first search
+                    rx = reload_script_cache(
+                        self, script_item, script_tags,
+                        explicit_variation_tags)
+                    if rx['return'] > 0:
+                        return rx
+                    if {c.path for c in rx['cache_list']} != {
+                            c.path for c in cache_list}:
+                        find_input['cache_list'] = rx['cache_list']
+                        r = find_cached_script(find_input)
+                        if r['return'] > 0:
+                            return r
+
+                if r['found_cached_scripts']:
+                    release_cache_locks(outer_locks)
 
             # Sort by tags to ensure determinism in order (and later add
             # versions)
@@ -1151,6 +1191,10 @@ class ScriptAutomation(Automation):
                     x = '_' + t
                     if x not in tmp_tags:
                         tmp_tags.append(x)
+
+                if not own_cache_entry:
+                    # Unique tag so that update does not pick the busy entry
+                    tmp_tags.append('tmp-' + utils.get_new_uid()['uid'])
 
                 # Use update to update the tmp one if already exists
                 logger.debug(
@@ -5862,6 +5906,9 @@ def update_state_from_meta(meta, env, state, const, const_state, run_state, i):
 
     if meta.get('cache_expiration', '') != '':
         run_state['cache_expiration'] = meta['cache_expiration']
+
+    if meta.get('cache_lock_timeout', '') != '':
+        run_state['cache_lock_timeout'] = meta['cache_lock_timeout']
 
     default_env = meta.get('default_env', {})
     for key in default_env:

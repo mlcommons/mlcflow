@@ -1,0 +1,226 @@
+"""Parallel mlc runs must not build the same cache entry at the same time."""
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import MagicMock
+
+_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+for _path in (_root, os.path.join(_root, 'automation')):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+from script.cache_lock import (  # noqa: E402
+    acquire_cache_lock, cache_lock_path, held_cache_locks, parse_timeout,
+    release_cache_locks)
+
+
+class TestCacheEntryLock(unittest.TestCase):
+    def test_parse_timeout(self):
+        for value, seconds in ((300, 300), ('90', 90), ('90s', 90),
+                               ('10m', 600), ('2H', 7200), ('1d', 86400),
+                               (0, 0)):
+            self.assertEqual(parse_timeout(value)['timeout'], seconds)
+        for value in ('', 'm', '-1', '1.5h', '5 weeks', None, True):
+            self.assertEqual(parse_timeout(value)['return'], 1, value)
+
+    def test_nested_use_does_not_wait_and_release_allows_reuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = cache_lock_path(tmp, ['a', 'b'])
+            self.assertEqual(path, cache_lock_path(tmp, ['b', 'a', 'a']))
+            self.assertTrue(acquire_cache_lock(path, 60, MagicMock()))
+            start = time.time()
+            self.assertFalse(acquire_cache_lock(path, 60, MagicMock()))
+            self.assertLess(time.time() - start, 5)
+            other = cache_lock_path(tmp, ['a'])
+            self.assertTrue(acquire_cache_lock(other, 0, MagicMock()))
+            release_cache_locks(1)
+            self.assertEqual(held_cache_locks(), 1)
+            release_cache_locks(0)
+            self.assertTrue(acquire_cache_lock(path, 0, MagicMock()))
+            release_cache_locks(0)
+
+
+@unittest.skipIf(os.name == 'nt', 'uses shell scripts and process groups')
+class TestParallelCacheCreation(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.repos = os.path.join(self.tmp, 'MLC')
+        self.log = os.path.join(self.tmp, 'log')
+        self.count = 0
+        # Parallel first use of an empty MLC home is not what is tested here
+        os.makedirs(os.path.join(self.repos, 'local', 'script'))
+        subprocess.run(
+            [sys.executable, '-m', 'mlc', 'find', 'cache', '--tags=x'],
+            cwd=self.tmp, capture_output=True, check=True,
+            env={**os.environ, 'MLC_REPOS': self.repos, 'PYTHONPATH': _root})
+
+    def _script(self, alias, uid, extra, run_sh):
+        path = os.path.join(self.repos, 'local', 'script', alias)
+        os.makedirs(path)
+        with open(os.path.join(path, 'meta.yaml'), 'w') as f:
+            f.write(f"alias: {alias}\nuid: '{uid}'\n"
+                    "automation_alias: script\n"
+                    "automation_uid: 5b4e0237da074764\n"
+                    f"tags: [{alias}, locktest]\n{extra}\n")
+        with open(os.path.join(path, 'run.sh'), 'w') as f:
+            f.write('#!/bin/bash\n' + run_sh)
+
+    def _tool(self, seconds, extra='', fail=''):
+        self._script(
+            'tool', '1' * 16,
+            'cache: true\nnew_env_keys: [TOOL_*]\nenv: {TOOL_X: built}\n'
+            + extra,
+            f'echo "start $PWD" >> "{self.log}"\n{fail}\nsleep {seconds}\n'
+            f'echo "end $PWD" >> "{self.log}"\n')
+        # The engine deep-copies its objects for scripts with a customize.py
+        path = os.path.join(self.repos, 'local', 'script', 'tool')
+        with open(os.path.join(path, 'customize.py'), 'w') as f:
+            f.write("def preprocess(i):\n    return {'return': 0}\n\n\n"
+                    "def postprocess(i):\n    return {'return': 0}\n")
+
+    def _start(self, tags, *args, **env):
+        self.count += 1
+        work = os.path.join(self.tmp, f'w{self.count}')
+        os.makedirs(work)
+        p = subprocess.Popen(
+            [sys.executable, '-m', 'mlc', 'run', 'script',
+             f'--tags={tags},locktest', '--quiet', *args],
+            cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, start_new_session=True,
+            env={**os.environ, 'MLC_REPOS': self.repos, 'PYTHONPATH': _root,
+                 **env})
+        self.addCleanup(p.stdout.close)
+        return p
+
+    def _finish(self, *procs, rc=0):
+        outs = []
+        for p in procs:
+            out, _ = p.communicate(timeout=120)
+            self.assertEqual(p.returncode, rc, out)
+            outs.append(out)
+        return outs
+
+    def _events(self, kind):
+        if not os.path.exists(self.log):
+            return []
+        with open(self.log) as f:
+            return [x.split()[1] for x in f if x.startswith(kind)]
+
+    def _wait_for_start(self):
+        deadline = time.time() + 60
+        while not self._events('start'):
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.05)
+
+    def _finished_entries(self):
+        with open(os.path.join(self.repos, 'index_cache.json')) as f:
+            return [e for e in json.load(f) if 'tool' in e['tags']
+                    and not any(t.startswith('tmp') for t in e['tags'])]
+
+    def test_processes_started_together_build_once(self):
+        self._tool(2)
+        self._finish(*[self._start('tool') for _ in range(4)])
+        self.assertEqual(len(self._events('start')), 1)
+        self.assertEqual(len(self._finished_entries()), 1)
+
+    def test_late_process_waits_and_reuses_the_result(self):
+        self._tool(3)
+        self._script('user', '2' * 16, 'deps:\n  - tags: tool,locktest',
+                     f'echo "env $TOOL_X" >> "{self.log}"\n')
+        first = self._start('tool')
+        self._wait_for_start()
+        _, out = self._finish(first, self._start('user'))
+        self.assertIn('Waiting up to 300 seconds', out)
+        self.assertEqual(len(self._events('start')), 1)
+        self.assertEqual(self._events('env'), ['built'])
+
+    def test_process_with_an_older_index_reuses_the_result(self):
+        self._tool(2)
+        self._script('warm', '3' * 16, 'cache: true',
+                     f'echo "warm x" >> "{self.log}"\nsleep 1\n')
+        self._script('chain', '4' * 16,
+                     'deps:\n  - tags: warm,locktest\n  - tags: tool,locktest',
+                     'true\n')
+        chain = self._start('chain')
+        deadline = time.time() + 60
+        while not self._events('warm'):
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.05)
+        self._finish(chain, self._start('tool'))
+        self.assertEqual(len(self._events('start')), 1)
+
+    def test_next_process_takes_over_after_a_failure(self):
+        flag = os.path.join(self.tmp, 'failed')
+        self._tool(0, fail=f'[ -e "{flag}" ] || '
+                           f'{{ sleep 2; touch "{flag}"; exit 1; }}')
+        first = self._start('tool')
+        self._wait_for_start()
+        second = self._start('tool')
+        self._finish(first, rc=1)
+        self._finish(second)
+        starts = self._events('start')
+        self.assertEqual((len(starts), len(set(starts))), (2, 1))
+        self.assertEqual(len(self._finished_entries()), 1)
+
+    def test_next_process_takes_over_after_a_kill(self):
+        flag = os.path.join(self.tmp, 'first')
+        self._tool(0, fail=f'[ -e "{flag}" ] || '
+                           f'{{ touch "{flag}"; sleep 60; }}')
+        first = self._start('tool')
+        self._wait_for_start()
+        second = self._start('tool')
+        time.sleep(1.5)
+        os.killpg(first.pid, signal.SIGKILL)
+        first.communicate()
+        self._finish(second)
+        self.assertEqual(len(self._events('end')), 1)
+        self.assertEqual(len(self._finished_entries()), 1)
+
+    def test_timeout_from_meta_creates_a_separate_entry(self):
+        self._tool(5, extra='cache_lock_timeout: 1')
+        first = self._start('tool')
+        self._wait_for_start()
+        _, out = self._finish(first, self._start('tool'))
+        self.assertIn('not ready after 1 seconds', out)
+        self.assertEqual(len(set(self._events('start'))), 2)
+        self.assertEqual(len(self._finished_entries()), 2)
+
+    def test_timeout_from_variation(self):
+        self._tool(4, extra='cache_lock_timeout: 1\nvariations:\n'
+                            '  slow: {cache_lock_timeout: 10m}')
+        first = self._start('tool,_slow')
+        self._wait_for_start()
+        _, out = self._finish(first, self._start('tool,_slow'))
+        self.assertIn('Waiting up to 600 seconds', out)
+        self.assertEqual(len(self._events('start')), 1)
+
+    def test_different_variations_do_not_wait(self):
+        self._tool(3, extra='variations:\n  a: {}\n  b: {}')
+        first = self._start('tool,_a')
+        self._wait_for_start()
+        _, out = self._finish(first, self._start('tool,_b'))
+        self.assertNotIn('Waiting up to', out)
+        self.assertEqual(len(set(self._events('start'))), 2)
+
+    def test_new_builds_again_in_its_own_folder(self):
+        self._tool(2)
+        first = self._start('tool')
+        self._wait_for_start()
+        self._finish(first, self._start('tool', '--new'))
+        self.assertEqual(len(set(self._events('start'))), 2)
+
+    def test_invalid_timeout_is_reported(self):
+        self._tool(0, extra='cache_lock_timeout: soon')
+        out, = self._finish(self._start('tool'), rc=1)
+        self.assertIn("Invalid cache_lock_timeout 'soon'", out)
+
+
+if __name__ == '__main__':
+    unittest.main()

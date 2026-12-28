@@ -219,6 +219,10 @@ class Index:
         if save:
             self._save_indices()
 
+    def reload(self):
+        """Re-read the index files without scanning the repos."""
+        self._load_existing_index()
+
     def save(self):
         """Persist all in-memory indices to disk (for batched callers)."""
         self._save_indices()
