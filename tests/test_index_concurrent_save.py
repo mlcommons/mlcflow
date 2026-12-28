@@ -109,6 +109,18 @@ class IndexConcurrentSaveTest(unittest.TestCase):
         index.build_index(force_rebuild=True)
         self.assertEqual(set(self._disk()), {self.A})
 
+    def test_only_reindex_rewrites_unchanged_files(self):
+        index, other = self._two()
+        add_cache(other, self.rp, self.B)
+        paths = list(index.index_files.values())
+        for p in paths:
+            os.utime(p, (1, 1))
+        index.save()
+        self.assertEqual([os.path.getmtime(p) for p in paths], [1] * 3)
+        index.build_index(force_rebuild=True)
+        self.assertTrue(all(os.path.getmtime(p) > 1 for p in paths))
+        self.assertEqual(set(self._disk()), {self.A, self.B})
+
     def test_parallel_processes_lose_nothing(self):
         open_index(self.rp)
         workers, count = 4, 15

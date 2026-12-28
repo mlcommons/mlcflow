@@ -428,7 +428,7 @@ class Index:
             logger.debug(
                 "Changes detected, saving updated index and modified times.")
             self._save_modified_times()
-            self._save_indices()
+            self._save_indices(rewrite=force_rebuild)
 
     def _remove_index_entry(self, key):
         logger.debug(f"Removing index entry for path: {key}")
@@ -516,10 +516,11 @@ class Index:
         except Exception as e:
             logger.error(f"Error processing {config_file}: {e}")
 
-    def _save_indices(self):
+    def _save_indices(self, rewrite=False):
         """
         Apply the changes made by this process to the JSON files, keeping
         entries written by other processes since they were last read.
+        Files without changes are only written if rewrite is set.
 
         Returns:
             None
@@ -532,7 +533,7 @@ class Index:
                 with self._file_lock_with_incremental_timeout(lock_file):
                     # logger.debug(f"Lock acquired at {lock_file} for Saving Index for {folder_type}")
 
-                    self._merge_and_write(folder_type, output_file)
+                    self._merge_and_write(folder_type, output_file, rewrite)
                     # logger.debug(f"Shared index for {folder_type} saved to {output_file}.")
 
             except Timeout:
@@ -542,7 +543,7 @@ class Index:
                 logger.error(
                     f"Error saving shared index for {folder_type}: {e}")
 
-    def _merge_and_write(self, folder_type, output_file):
+    def _merge_and_write(self, folder_type, output_file, rewrite=False):
         synced = self._synced[folder_type]
         current = {e["uid"]: e for e in self.indices[folder_type]}
         serialized = {uid: self._serialize(e) for uid, e in current.items()}
@@ -551,7 +552,7 @@ class Index:
         removed = set(synced) - set(current)
 
         exists = os.path.exists(output_file)
-        if exists and not changed and not removed:
+        if exists and not changed and not removed and not rewrite:
             return
 
         on_disk = []

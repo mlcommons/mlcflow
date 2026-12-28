@@ -64,6 +64,10 @@ class TestParallelCacheCreation(unittest.TestCase):
         self.tmp = tmp.name
         self.repos = os.path.join(self.tmp, 'MLC')
         self.log = os.path.join(self.tmp, 'log')
+        self.release = os.path.join(self.tmp, 'release')
+        # Builds hold until released, so slow machines cannot change the order
+        self.hold = (f'for n in $(seq 600); do [ -e "{self.release}" ] && break; '
+                     'mkdir -p a/b; echo $n >> a/b/progress; sleep 0.2; done')
         self.count = 0
         # Parallel first use of an empty MLC home is not what is tested here
         os.makedirs(os.path.join(self.repos, 'local', 'script'))
@@ -100,23 +104,42 @@ class TestParallelCacheCreation(unittest.TestCase):
         self.count += 1
         work = os.path.join(self.tmp, f'w{self.count}')
         os.makedirs(work)
+        out = open(os.path.join(work, 'out'), 'w')
+        self.addCleanup(out.close)
         p = subprocess.Popen(
             [sys.executable, '-m', 'mlc', 'run', 'script',
              f'--tags={tags},locktest', '--quiet', *args],
-            cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, start_new_session=True,
+            cwd=work, stdout=out,
+            stderr=subprocess.STDOUT, start_new_session=True,
             env={**os.environ, 'MLC_REPOS': self.repos, 'PYTHONPATH': _root,
                  **env})
-        self.addCleanup(p.stdout.close)
+        p.out = os.path.join(work, 'out')
         return p
 
+    def _output(self, p):
+        with open(p.out) as f:
+            return f.read()
+
+    def _wait_until(self, condition):
+        deadline = time.time() + 100
+        while not condition():
+            self.assertLess(time.time(), deadline)
+            time.sleep(0.05)
+
+    def _release(self):
+        with open(self.release, 'w'):
+            pass
+
+    def _release_once_waiting(self, p):
+        self._wait_until(lambda: 'Waiting up to' in self._output(p)
+                         or p.poll() is not None)
+        self._release()
+
     def _finish(self, *procs, rc=0):
-        outs = []
         for p in procs:
-            out, _ = p.communicate(timeout=120)
-            self.assertEqual(p.returncode, rc, out)
-            outs.append(out)
-        return outs
+            p.wait(timeout=150)
+            self.assertEqual(p.returncode, rc, self._output(p))
+        return [self._output(p) for p in procs]
 
     def _events(self, kind):
         if not os.path.exists(self.log):
@@ -125,10 +148,7 @@ class TestParallelCacheCreation(unittest.TestCase):
             return [x.split()[1] for x in f if x.startswith(kind)]
 
     def _wait_for_start(self):
-        deadline = time.time() + 60
-        while not self._events('start'):
-            self.assertLess(time.time(), deadline)
-            time.sleep(0.05)
+        self._wait_until(lambda: self._events('start'))
 
     def _finished_entries(self):
         with open(os.path.join(self.repos, 'index_cache.json')) as f:
@@ -142,12 +162,14 @@ class TestParallelCacheCreation(unittest.TestCase):
         self.assertEqual(len(self._finished_entries()), 1)
 
     def test_late_process_waits_and_reuses_the_result(self):
-        self._tool(3)
+        self._tool(0, fail=self.hold)
         self._script('user', '2' * 16, 'deps:\n  - tags: tool,locktest',
                      f'echo "env $TOOL_X" >> "{self.log}"\n')
         first = self._start('tool')
         self._wait_for_start()
-        _, out = self._finish(first, self._start('user'))
+        second = self._start('user')
+        self._release_once_waiting(second)
+        _, out = self._finish(first, second)
         self.assertIn('Waiting up to 300 seconds', out)
         self.assertEqual(len(self._events('start')), 1)
         self.assertEqual(self._events('env'), ['built'])
@@ -160,10 +182,7 @@ class TestParallelCacheCreation(unittest.TestCase):
                      'deps:\n  - tags: warm,locktest\n  - tags: tool,locktest',
                      'true\n')
         chain = self._start('chain')
-        deadline = time.time() + 60
-        while not self._events('warm'):
-            self.assertLess(time.time(), deadline)
-            time.sleep(0.05)
+        self._wait_until(lambda: self._events('warm'))
         self._finish(chain, self._start('tool'))
         self.assertEqual(len(self._events('start')), 1)
 
@@ -187,9 +206,9 @@ class TestParallelCacheCreation(unittest.TestCase):
         first = self._start('tool')
         self._wait_for_start()
         second = self._start('tool')
-        time.sleep(1.5)
+        self._wait_until(lambda: 'Waiting up to' in self._output(second))
         os.killpg(first.pid, signal.SIGKILL)
-        first.communicate()
+        first.wait()
         self._finish(second)
         self.assertEqual(len(self._events('end')), 1)
         self.assertEqual([f for f in os.listdir(os.path.join(
@@ -197,7 +216,9 @@ class TestParallelCacheCreation(unittest.TestCase):
         self.assertEqual(len(self._finished_entries()), 1)
 
     def test_timeout_from_meta_creates_a_separate_entry(self):
-        self._tool(5, extra='cache_lock_timeout: 1')
+        self._tool(0, extra='cache_lock_timeout: 1',
+                   fail=f'[ -s "{self.log}.n" ] && : > "{self.release}"; '
+                        f'echo x >> "{self.log}.n"; ' + self.hold)
         first = self._start('tool')
         self._wait_for_start()
         _, out = self._finish(first, self._start('tool'))
@@ -223,22 +244,21 @@ class TestParallelCacheCreation(unittest.TestCase):
         self.assertEqual(len(set(self._events('start'))), 2)
         self.assertIsNone(hung.poll())
         os.killpg(hung.pid, signal.SIGKILL)
-        hung.communicate()
-
-    _BUSY = ('mkdir -p a/b; for n in $(seq 14); do echo $n >> a/b/progress; '
-             'sleep 0.5; done')
+        hung.wait()
 
     def test_active_process_is_waited_for_after_expiration(self):
-        self._tool(0, extra='tmp_cache_expiration: 2', fail=self._BUSY)
+        self._tool(0, extra='tmp_cache_expiration: 2', fail=self.hold)
         first = self._start('tool')
         self._wait_for_start()
         time.sleep(3)
-        _, out = self._finish(first, self._start('tool'))
+        second = self._start('tool')
+        self._release_once_waiting(second)
+        _, out = self._finish(first, second)
         self.assertIn('Waiting up to', out)
         self.assertEqual(len(self._events('start')), 1)
 
     def test_active_dependency_counts_as_activity(self):
-        self._tool(0, fail=self._BUSY)
+        self._tool(0, fail=self.hold)
         self._script('top', '5' * 16,
                      'cache: true\ntmp_cache_expiration: 2\n'
                      'deps:\n  - tags: tool,locktest',
@@ -246,16 +266,21 @@ class TestParallelCacheCreation(unittest.TestCase):
         first = self._start('top')
         self._wait_for_start()
         time.sleep(3)
-        _, out = self._finish(first, self._start('top'))
+        second = self._start('top')
+        self._release_once_waiting(second)
+        _, out = self._finish(first, second)
         self.assertIn('Waiting up to', out)
         self.assertEqual(len(self._events('top')), 1)
 
     def test_timeout_from_variation(self):
-        self._tool(4, extra='cache_lock_timeout: 1\nvariations:\n'
-                            '  slow: {cache_lock_timeout: 10m}')
+        self._tool(0, extra='cache_lock_timeout: 1\nvariations:\n'
+                            '  slow: {cache_lock_timeout: 10m}',
+                   fail=self.hold)
         first = self._start('tool,_slow')
         self._wait_for_start()
-        _, out = self._finish(first, self._start('tool,_slow'))
+        second = self._start('tool,_slow')
+        self._release_once_waiting(second)
+        _, out = self._finish(first, second)
         self.assertIn('Waiting up to 600 seconds', out)
         self.assertEqual(len(self._events('start')), 1)
 
