@@ -228,53 +228,72 @@ jobs:
         mlc rm repo mlcommons@mlperf-automations -f
         mlcr detect,cpu -j
 
-    - name: Test 26 - Test reindex command and verify index files are updated
+    - name: Test 26 - Test that reindex repairs damaged index files
       run: |
-        INDEX_SCRIPT="${HOME}/MLC/repos/index_script.json"
-        INDEX_CACHE="${HOME}/MLC/repos/index_cache.json"
-        INDEX_EXPERIMENT="${HOME}/MLC/repos/index_experiment.json"
-        
-        # Store initial modification times
-        if [ -f "$INDEX_SCRIPT" ]; then
-          BEFORE_SCRIPT=$(stat -c %Y "$INDEX_SCRIPT" 2>/dev/null || stat -f %m "$INDEX_SCRIPT" 2>/dev/null)
-        fi
-        if [ -f "$INDEX_CACHE" ]; then
-          BEFORE_CACHE=$(stat -c %Y "$INDEX_CACHE" 2>/dev/null || stat -f %m "$INDEX_CACHE" 2>/dev/null)
-        fi
-        if [ -f "$INDEX_EXPERIMENT" ]; then
-          BEFORE_EXPERIMENT=$(stat -c %Y "$INDEX_EXPERIMENT" 2>/dev/null || stat -f %m "$INDEX_EXPERIMENT" 2>/dev/null)
-        fi
-        
-        sleep 1
-        
-        # Test reindex all
-        mlc reindex
-        
-        # Verify all index files were updated
-        if [ -f "$INDEX_SCRIPT" ]; then
-          AFTER_SCRIPT=$(stat -c %Y "$INDEX_SCRIPT" 2>/dev/null || stat -f %m "$INDEX_SCRIPT" 2>/dev/null)
-          if [ "$BEFORE_SCRIPT" = "$AFTER_SCRIPT" ]; then
-            echo "index_script.json was not updated after 'mlc reindex'. Exiting with failure."
-            exit 1
-          fi
-        fi
-        
-        sleep 1
-        BEFORE_SCRIPT=$(stat -c %Y "$INDEX_SCRIPT" 2>/dev/null || stat -f %m "$INDEX_SCRIPT" 2>/dev/null)
-        
-        # Test reindex specific target
-        mlc reindex script
-        
-        AFTER_SCRIPT=$(stat -c %Y "$INDEX_SCRIPT" 2>/dev/null || stat -f %m "$INDEX_SCRIPT" 2>/dev/null)
-        if [ "$BEFORE_SCRIPT" = "$AFTER_SCRIPT" ]; then
-          echo "index_script.json was not updated after 'mlc reindex script'. Exiting with failure."
-          exit 1
-        fi
-        
-        # Test other reindex commands
-        mlc reindex all
-        mlc reindex cache
-        mlc reindex experiment
+        cat > check_reindex.py <<'EOF'
+        import json
+        import os
+        import subprocess
+        import sys
+
+        REPOS = os.path.join(os.path.expanduser("~"), "MLC", "repos")
+
+
+        def path(target):
+            return os.path.join(REPOS, f"index_{target}.json")
+
+
+        def load(target):
+            with open(path(target)) as f:
+                return json.load(f)
+
+
+        def summary(target):
+            return sorted(
+                (e["uid"], str(e["alias"]), os.path.normpath(e["path"]),
+                 sorted(e["tags"])) for e in load(target))
+
+
+        def damage(target, kind):
+            entries = load(target)
+            if not entries:
+                return
+            if kind == "missing":
+                del entries[0]
+            elif kind == "wrong tags":
+                entries[0]["tags"] = ["damaged"]
+            else:
+                entries.append(entries[0])
+            with open(path(target), "w") as f:
+                json.dump(entries, f)
+
+
+        targets = ["script", "cache", "experiment"]
+        expected = {t: summary(t) for t in targets}
+        for target in ["script", "cache"]:
+            if not expected[target]:
+                sys.exit(f"The {target} index is empty, nothing to test")
+
+        # One kind at a time, as repairing one can hide that another is ignored
+        for args, kind in [
+                ([], "missing"), ([], "wrong tags"), ([], "duplicate"),
+                (["all"], "wrong tags"), (["script"], "duplicate"),
+                (["cache"], "duplicate"), (["experiment"], "duplicate")]:
+            command = " ".join(["mlc", "reindex"] + args)
+            affected = args if args and args != ["all"] else targets
+            for target in affected:
+                damage(target, kind)
+                if expected[target] and summary(target) == expected[target]:
+                    sys.exit(f"The {target} index was not damaged by the test")
+            subprocess.run(["mlc", "reindex"] + args, check=True)
+            for target in targets:
+                if summary(target) != expected[target]:
+                    sys.exit(f"index_{target}.json is wrong after '{command}' "
+                             f"({kind})")
+            print(f"'{command}' repaired {kind}: {', '.join(affected)}")
+        EOF
+        python check_reindex.py
+        rm check_reindex.py
 
     - name: Test 27 - Test index handling when script/cache/repo is manually deleted
       run: |
