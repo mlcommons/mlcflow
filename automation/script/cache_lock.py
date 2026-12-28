@@ -65,13 +65,42 @@ def _write_owner(path):
         pass
 
 
-def _read_owner(path):
-    """Return (description, seconds since it took the lock)."""
+def note_cache_path(cached_path):
+    """Count changes in a cache folder as activity of all held locks."""
+    for path, _ in _held():
+        try:
+            with open(_owner_file(path), 'a') as f:
+                f.write('\n' + cached_path)
+        except OSError:
+            pass
+
+
+def _mtimes(folder):
+    for root, dirs, files in os.walk(folder):
+        for name in ['.'] + files:
+            try:
+                yield os.lstat(os.path.join(root, name)).st_mtime
+            except OSError:
+                continue
+
+
+def _read_owner(path, expiration):
+    """Return (description, idle seconds). Stops at the first recent change."""
     try:
         with open(_owner_file(path)) as f:
-            return f.read(), time.time() - os.fstat(f.fileno()).st_mtime
+            owner, *folders = f.read().split('\n')
+            latest = os.fstat(f.fileno()).st_mtime
     except OSError:
         return 'unknown process', 0
+    now = time.time()
+    for folder in folders:
+        if now - latest <= expiration:
+            break
+        for mtime in _mtimes(folder):
+            latest = max(latest, mtime)
+            if now - latest <= expiration:
+                break
+    return owner, now - latest
 
 
 def cache_lock_path(local_repo_path, tags):
@@ -91,12 +120,12 @@ def acquire_cache_lock(path, timeout, expiration, logger, prefix=''):
             # Not 0, so that a new owner has time to replace a stale owner file
             lock.acquire(timeout=min(1, timeout))
         except Timeout:
-            owner, age = _read_owner(path)
-            if age > expiration:
+            owner, idle = _read_owner(path, expiration)
+            if idle > expiration:
                 logger.warning(
-                    f"{prefix}  - Cache entry has been in creation for "
-                    f"{int(age)} seconds by {owner}, which may be hung. Not "
-                    "waiting for it, creating a separate one.")
+                    f"{prefix}  - Cache entry is being created by {owner}, "
+                    f"which may be hung: no file changes for {int(idle)} "
+                    "seconds. Not waiting for it, creating a separate one.")
                 return False
             logger.info(
                 f"{prefix}  - Another mlc process ({owner}) is creating this "

@@ -20,7 +20,7 @@ from script.script_utils import *
 from script.cache_utils import *
 from script.cache_lock import (
     acquire_cache_lock, cache_lock_path, get_lock_times, held_cache_locks,
-    release_cache_locks, reload_script_cache)
+    note_cache_path, release_cache_locks, reload_script_cache)
 
 
 class ScriptAutomation(Automation):
@@ -1234,6 +1234,7 @@ class ScriptAutomation(Automation):
                     '  - Changing to {}'.format(cached_path))
 
                 os.chdir(cached_path)
+                note_cache_path(cached_path)
 
             # If found cached and we want to renew it
             if found_cached and renew:
@@ -1249,6 +1250,7 @@ class ScriptAutomation(Automation):
                     '  - Changing to {}'.format(cached_path))
 
                 os.chdir(cached_path)
+                note_cache_path(cached_path)
 
                 # Force to finalize script inside cached entry
                 found_cached = False

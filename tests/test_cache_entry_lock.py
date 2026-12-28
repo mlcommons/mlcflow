@@ -215,6 +215,7 @@ class TestParallelCacheCreation(unittest.TestCase):
         start = time.time()
         out, = self._finish(self._start('tool'))
         self.assertIn(f'by pid {hung.pid} on', out)
+        self.assertIn('no file changes for', out)
         self.assertNotIn('Waiting up to', out)
         out, = self._finish(self._start('tool'))
         self.assertNotIn('may be hung', out)
@@ -223,6 +224,31 @@ class TestParallelCacheCreation(unittest.TestCase):
         self.assertIsNone(hung.poll())
         os.killpg(hung.pid, signal.SIGKILL)
         hung.communicate()
+
+    _BUSY = ('mkdir -p a/b; for n in $(seq 14); do echo $n >> a/b/progress; '
+             'sleep 0.5; done')
+
+    def test_active_process_is_waited_for_after_expiration(self):
+        self._tool(0, extra='tmp_cache_expiration: 2', fail=self._BUSY)
+        first = self._start('tool')
+        self._wait_for_start()
+        time.sleep(3)
+        _, out = self._finish(first, self._start('tool'))
+        self.assertIn('Waiting up to', out)
+        self.assertEqual(len(self._events('start')), 1)
+
+    def test_active_dependency_counts_as_activity(self):
+        self._tool(0, fail=self._BUSY)
+        self._script('top', '5' * 16,
+                     'cache: true\ntmp_cache_expiration: 2\n'
+                     'deps:\n  - tags: tool,locktest',
+                     f'echo "top x" >> "{self.log}"\n')
+        first = self._start('top')
+        self._wait_for_start()
+        time.sleep(3)
+        _, out = self._finish(first, self._start('top'))
+        self.assertIn('Waiting up to', out)
+        self.assertEqual(len(self._events('top')), 1)
 
     def test_timeout_from_variation(self):
         self._tool(4, extra='cache_lock_timeout: 1\nvariations:\n'

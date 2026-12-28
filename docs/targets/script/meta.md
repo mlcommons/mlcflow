@@ -44,7 +44,7 @@ This page provides a walkthrough of the `meta.yaml` file.
   How long to wait when another `mlc` process is already creating the same cache entry, in seconds or with a unit (`90s`, `10m`, `2h`, `1d`). The finished entry is then reused. If the time runs out, a separate cache entry is created. Set it above the usual build time for slow scripts; `0` does not wait. Can also be set in a variation.
 
 - **tmp_cache_expiration** (`integer` or `string`, default `1h`, or `cache_lock_timeout` if that is longer)  
-  If another process has been creating the same cache entry for longer than this, it is assumed to be hung: new runs do not wait for it and create a separate cache entry. Same format as `cache_lock_timeout`, and can also be set in a variation. Entries left by failed or killed runs never cause a wait.
+  If another process is creating the same cache entry but has not changed any file in its cache folder, or in those of the dependencies it is building, for this long, it is assumed to be hung: new runs do not wait for it and create a separate cache entry. Raise it for scripts that work for long without writing there. Same format as `cache_lock_timeout`, and can also be set in a variation. Entries left by failed or killed runs never cause a wait.
 
 - **add_deps_recursive** (`dictionary`)  
   Customizes recursive dependencies with nested `tags` and other attributes.
