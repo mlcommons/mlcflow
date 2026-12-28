@@ -201,8 +201,12 @@ def slurm_run(self_module, i, slurm_action='run'):
             f'bash {shlex.quote(installer_path)} --yes --venv-dir {shlex.quote(slurm_python_venv)}')
     else:
         upgrade_flag = ' --upgrade' if slurm_mlcflow_upgrade else ''
-        run_cmds.append(
+        installer_cmd = (
             f'curl -sSL https://raw.githubusercontent.com/mlcommons/mlcflow/refs/heads/main/docs/install/mlcflow_unix_installer.sh | bash -s -- --yes --venv-dir {shlex.quote(slurm_python_venv)}{upgrade_flag}')
+        if not slurm_mlcflow_upgrade:
+            installer_cmd = build_installer_command(
+                installer_cmd, slurm_python_venv)
+        run_cmds.append(installer_cmd)
     run_cmds.append(build_venv_activation_command(slurm_python_venv))
 
     if is_true(slurm_pull_mlc_repos):

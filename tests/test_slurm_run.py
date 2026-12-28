@@ -267,7 +267,8 @@ class TestRemoteRunIsolation(unittest.TestCase):
             # Strip any curl/installer commands that require internet access or
             # files that don't exist locally – we only need to test isolation
             # setup and cleanup.
-            run_cmds = [c for c in run_cmds if not c.startswith('curl ')]
+            run_cmds = [c for c in run_cmds
+                        if 'mlcflow_unix_installer' not in c]
             cmd_string = " ; ".join(run_cmds)
             # Match remote-run-commands escaping pipeline behavior.
             cmd_string = cmd_string.replace("'", "'\\''")
@@ -566,6 +567,83 @@ class TestSlurmRunInputNormalization(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # mlcflow upgrade flag tests
 # ---------------------------------------------------------------------------
+class TestInstallerCommand(unittest.TestCase):
+    """The online installer must only run when the venv is not usable."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.bin = os.path.join(self.tmp, 'tools')
+        os.makedirs(self.bin)
+        for tool in ('git', 'curl', 'wget', 'unzip'):
+            self._tool(tool)
+        os.symlink(sys.executable, os.path.join(self.bin, 'python3'))
+
+    def _tool(self, name):
+        path = os.path.join(self.bin, name)
+        with open(path, 'w') as f:
+            f.write('#!/bin/sh\n')
+        os.chmod(path, 0o755)
+
+    def _venv(self, name, mlcflow=True):
+        venv = os.path.join(self.tmp, name)
+        subprocess.run([sys.executable, '-m', 'venv', '--without-pip', venv],
+                       check=True)
+        if mlcflow:
+            site = subprocess.run(
+                [os.path.join(venv, 'bin', 'python3'), '-c',
+                 'import site; print(site.getsitepackages()[0])'],
+                capture_output=True, text=True, check=True).stdout.strip()
+            info = os.path.join(site, 'mlcflow-1.0.dist-info')
+            os.makedirs(info)
+            with open(os.path.join(info, 'METADATA'), 'w') as f:
+                f.write('Metadata-Version: 2.1\nName: mlcflow\nVersion: 1.0\n')
+        return venv
+
+    def _installs(self, venv, through_eval=False):
+        from script.script_utils import build_installer_command
+        cmd = 'true && ' + build_installer_command(
+            'echo INSTALLER | cat', venv) + ' && echo NEXT'
+        if through_eval:
+            cmd = f"cmd={shlex.quote(cmd)}; eval \"$cmd\""
+        r = subprocess.run(['/bin/bash', '-c', cmd], capture_output=True,
+                           text=True, env={'PATH': self.bin + ':/bin'})
+        self.assertIn('NEXT', r.stdout, r.stderr)
+        return 'INSTALLER' in r.stdout
+
+    def test_skipped_for_usable_venv(self):
+        venv = self._venv("my venv's")
+        self.assertFalse(self._installs(venv))
+        self.assertFalse(self._installs(venv, through_eval=True))
+
+    def test_skipped_for_usable_suffixed_venv(self):
+        import platform
+        self._venv('v_{}_py{}.{}'.format(
+            platform.machine(), *sys.version_info[:2]))
+        self.assertFalse(self._installs(os.path.join(self.tmp, 'v')))
+
+    def test_runs_without_venv_or_mlcflow(self):
+        self.assertTrue(self._installs(os.path.join(self.tmp, 'none')))
+        self.assertTrue(self._installs(self._venv('empty', mlcflow=False)))
+
+    def test_runs_for_venv_of_another_python(self):
+        venv = self._venv('other')
+        python = os.path.join(venv, 'bin', 'python3')
+        os.remove(python)
+        with open(python, 'w') as f:
+            f.write('#!/bin/sh\necho x86_64_py2.7\n')
+        os.chmod(python, 0o755)
+        self.assertTrue(self._installs(venv))
+
+    def test_failure_of_the_installer_stops_the_chain(self):
+        from script.script_utils import build_installer_command
+        cmd = build_installer_command('false', '/nonexistent') + ' && echo NEXT'
+        r = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn('NEXT', r.stdout)
+
+
 class TestMlcflowUpgradeFlag(unittest.TestCase):
     """Tests for --remote_mlcflow_upgrade and --slurm_mlcflow_upgrade flags."""
 

@@ -203,8 +203,12 @@ def remote_run(self_module, i):
             f'bash "{remote_installer}" --yes --venv-dir {shlex.quote(remote_mlc_python_venv)}')
     else:
         upgrade_flag = ' --upgrade' if remote_mlcflow_upgrade else ''
-        run_cmds.append(
+        installer_cmd = (
             f'curl -sSL https://raw.githubusercontent.com/mlcommons/mlcflow/refs/heads/main/docs/install/mlcflow_unix_installer.sh | bash -s -- --yes --venv-dir {shlex.quote(remote_mlc_python_venv)}{upgrade_flag}')
+        if not remote_mlcflow_upgrade:
+            installer_cmd = build_installer_command(
+                installer_cmd, remote_mlc_python_venv)
+        run_cmds.append(installer_cmd)
     run_cmds.append(build_venv_activation_command(remote_mlc_python_venv))
     # is_true() rather than a bare truthiness check: this arrives from the CLI
     # as a string, so '--remote_pull_mlc_repos=no' is a non-empty (truthy)

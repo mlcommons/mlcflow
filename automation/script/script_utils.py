@@ -75,6 +75,37 @@ def build_venv_activation_command(venv_dir):
     return f'{exec_cmd} > {activation_script} && . {activation_script}'
 
 
+def build_installer_command(installer_cmd, venv_dir):
+    """Run the online installer only if the venv to be activated lacks mlcflow
+    or the host lacks a tool that the installer would add."""
+    python_code = (
+        "from pathlib import Path; import platform, shutil, subprocess, sys; "
+        f"requested={json.dumps(venv_dir)}; "
+        'version=f"{platform.machine()}_py'
+        '{sys.version_info[0]}.{sys.version_info[1]}"; '
+        'candidate=f"{requested}_{version}"; '
+        'path=candidate if Path(candidate, "bin", "activate").is_file() '
+        'else requested; '
+        'check="import importlib.metadata as m, platform, sys; '
+        "m.version('mlcflow'); "
+        "print(platform.machine() + '_py' + "
+        "'.'.join(map(str, sys.version_info[:2])))\"; "
+        'python=Path(path, "bin", "python3"); '
+        'tools=all(map(shutil.which, ["git", "curl", "wget", "unzip"])); '
+        'r=tools and python.is_file() and subprocess.run('
+        '[str(python), "-I", "-c", check], capture_output=True, text=True); '
+        'ok=bool(r) and r.returncode == 0 and r.stdout.strip() == version; '
+        'ok and print("mlcflow found in " + str(path)); '
+        'sys.exit(not ok)'
+    )
+    # Base64 for the same quoting reasons as in build_venv_activation_command
+    encoded = base64.b64encode(python_code.encode()).decode()
+    return (
+        '{ python3 -c "import base64,sys;'
+        'exec(base64.b64decode(sys.argv[1]).decode())"'
+        f' {encoded} || {installer_cmd}; }}')
+
+
 def get_local_mlc_cache_path(self_module):
     repos_path = getattr(
         getattr(self_module, 'action_object', None), 'repos_path', '')
