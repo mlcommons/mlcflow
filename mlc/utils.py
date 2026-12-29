@@ -415,6 +415,45 @@ def save_json(file_name, meta):
         return {'return': 1, 'error': str(e)}
 
 
+def atomic_write_json(file_path, data, indent=2, cls=None):
+    """Write JSON so a concurrent reader never observes a partial file.
+
+    open(path, 'w') truncates and json.dump rewrites incrementally, so a
+    reader landing in that window sees a truncated file and raises
+    JSONDecodeError. Action.load_repos_and_meta() and Action.load_repos()
+    both read repos.json with a bare json.load and no lock, so the writer's
+    lock alone does not protect them. Writing to a sibling temp file and
+    os.replace()-ing it -- atomic on POSIX and Windows -- makes those
+    lock-free readers safe without having to change them.
+
+    If this process dies mid-write, os.replace never runs: the original file
+    is left intact and only the temp file is orphaned.
+    """
+    # A unique temp name rather than a fixed "<file>.tmp": callers happen to
+    # hold a lock today, but a helper named "atomic write" should not depend
+    # on that to avoid two writers trampling the same scratch file. Not
+    # mkstemp, whose 0600 mode would stick to files that do not exist yet.
+    tmp_path = f"{file_path}.{uuid.uuid4().hex}.tmp"
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            json.dump(data, f, indent=indent, cls=cls)
+        # os.replace installs a new inode, so mode/ownership would otherwise
+        # be the default ones rather than the file's own -- on a
+        # shared MLC_REPOS that would silently drop group access.
+        try:
+            shutil.copymode(file_path, tmp_path)
+        except OSError:
+            pass
+        os.replace(tmp_path, file_path)
+    except BaseException:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
 def save_yaml(file_name, meta, sort_keys=True):
     """
     Saves the provided meta data to a YAML file.

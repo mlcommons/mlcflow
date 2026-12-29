@@ -218,7 +218,10 @@ class Action:
 
     def get_index(self):
         if self._index is None:
-            self._index = Index(self.repos_path, self.repos)
+            # Separate copies would miss entries added through each other
+            parent = getattr(self, 'parent', None)
+            self._index = parent.get_index() if parent else Index(
+                self.repos_path, self.repos)
         return self._index
 
     def invalidate_index(self):

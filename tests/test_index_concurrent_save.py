@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 _repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 if _repo_root not in sys.path:
@@ -108,6 +109,23 @@ class IndexConcurrentSaveTest(unittest.TestCase):
                      index.repos[0])
         index.build_index(force_rebuild=True)
         self.assertEqual(set(self._disk()), {self.A})
+
+    @unittest.skipIf(os.name == 'nt', 'uses POSIX file modes')
+    def test_killed_or_failed_write_keeps_the_old_file(self):
+        index, _ = self._two()
+        with patch('mlc.utils.os.replace', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                add_cache(index, self.rp, self.B)
+        self.assertEqual(set(self._disk()), {self.A})
+        self.assertEqual(
+            [f for f in os.listdir(self.rp) if f.endswith('.tmp')], [])
+        umask = os.umask(0o022)
+        self.addCleanup(os.umask, umask)
+        for path in (*index.index_files.values(), index.modified_times_file):
+            os.remove(path)
+        open_index(self.rp)
+        for path in (*index.index_files.values(), index.modified_times_file):
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o644, path)
 
     def test_only_reindex_rewrites_unchanged_files(self):
         index, other = self._two()

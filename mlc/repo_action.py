@@ -10,6 +10,7 @@ import yaml
 import json
 import shutil
 from . import utils
+from .utils import atomic_write_json as _atomic_write_json
 from .logger import logger
 from urllib.parse import urlparse
 from .repo import Repo
@@ -111,45 +112,6 @@ def _repo_lock(repo_lock_file, timeout):
         yield
     finally:
         lock.release()
-
-
-def _atomic_write_json(file_path, data):
-    """Write JSON so a concurrent reader never observes a partial file.
-
-    open(path, 'w') truncates and json.dump rewrites incrementally, so a
-    reader landing in that window sees a truncated file and raises
-    JSONDecodeError. Action.load_repos_and_meta() and Action.load_repos()
-    both read repos.json with a bare json.load and no lock, so the writer's
-    lock alone does not protect them. Writing to a sibling temp file and
-    os.replace()-ing it -- atomic on POSIX and Windows -- makes those
-    lock-free readers safe without having to change them.
-
-    If this process dies mid-write, os.replace never runs: the original file
-    is left intact and only the temp file is orphaned.
-    """
-    directory = os.path.dirname(file_path) or '.'
-    # A unique temp name rather than a fixed "<file>.tmp": callers happen to
-    # hold a lock today, but a helper named "atomic write" should not depend
-    # on that to avoid two writers trampling the same scratch file.
-    fd, tmp_path = tempfile.mkstemp(
-        dir=directory, prefix=os.path.basename(file_path) + '.', suffix='.tmp')
-    try:
-        with os.fdopen(fd, 'w') as f:
-            json.dump(data, f, indent=2)
-        # os.replace installs a new inode, so mode/ownership would otherwise
-        # be whatever mkstemp chose (0600) rather than the file's own -- on a
-        # shared MLC_REPOS that would silently drop group access.
-        try:
-            shutil.copymode(file_path, tmp_path)
-        except OSError:
-            pass
-        os.replace(tmp_path, file_path)
-    except BaseException:
-        try:
-            os.remove(tmp_path)
-        except OSError:
-            pass
-        raise
 
 
 def _get_repo_lock_timeout():
