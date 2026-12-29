@@ -49,6 +49,25 @@ class ScriptActionApptainerTest(unittest.TestCase):
                 "fast_forward_only": True
             })
 
+    def test_auto_pull_refreshes_repos_of_the_parent(self):
+        with tempfile.TemporaryDirectory() as repos_path:
+            parent = _Parent(repos_path)
+            parent.repos, parent._index = [], object()
+            action = ScriptAction(parent)
+            with patch.object(ScriptAction, "find_target_folder",
+                              return_value="/nonexistent"), \
+                    patch.object(ScriptAction, "_content_repo_registered",
+                                 side_effect=[False, True]), \
+                    patch.object(ScriptAction, "access",
+                                 return_value={"return": 0}), \
+                    patch.object(ScriptAction, "load_repos_and_meta",
+                                 return_value=["pulled"]), \
+                    self.assertRaises(FileNotFoundError):
+                action.call_script_module_function("run", {})
+            for obj in (parent, action):
+                self.assertEqual(obj.repos, ["pulled"])
+                self.assertIsNone(obj._index)
+
 
 if __name__ == "__main__":
     unittest.main()

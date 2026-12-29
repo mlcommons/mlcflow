@@ -54,6 +54,8 @@ TOP_LEVEL_SCHEMA = {
     "cache": STR_OR_BOOL,
     "can_force_cache": BOOL,
     "cache_expiration": STR,
+    "cache_lock_timeout": {*STR, *INT},
+    "tmp_cache_expiration": {*STR, *INT},
     "extra_cache_tags_from_env": LIST,       # list[str]
     "clean_files": LIST,        # list[str]
     "clean_output_files": LIST,        # list[str]
@@ -141,6 +143,16 @@ DEP_ENTRY_SCHEMA = {
     "inherit_cache_expiration": BOOL,
     "update_tags_if_env": DICT,
     "update_meta_if_env": LIST,
+
+    # Action used to launch the dependency (default: run) and its options
+    "action": STR,
+    "docker": DICT,
+    "apptainer": DICT,
+    "slurm": DICT,
+    "remote": DICT,
+    "experiment": DICT,
+    "exp": DICT,
+    "skip_reindex": BOOL,
 }
 
 # ─── Variation entry keys ───────────────────────────────────────
@@ -170,6 +182,8 @@ VARIATION_ENTRY_SCHEMA = {
     "default_version": STR_OR_FLOAT,
     "required_disk_space": INT,
     "cache_expiration": {*STR, *INT},
+    "cache_lock_timeout": {*STR, *INT},
+    "tmp_cache_expiration": {*STR, *INT},
     "cache": BOOL,
     "force_cache": BOOL,
     "update_meta_if_env": LIST,

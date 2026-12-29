@@ -5,7 +5,6 @@ import sys
 import importlib
 import json
 import inspect
-from .index import Index
 from . import utils
 from .error_codes import get_error_guidance
 from .logger import logger
@@ -297,8 +296,11 @@ Main Script Meta:""")
             })
 
             if result['return'] == 0:
-                self.repos = self.load_repos_and_meta()
-                self.index = Index(self.repos_path, self.repos)
+                # Actions copy repos from the parent, and an index built from an
+                # outdated list drops the pulled repo as deleted
+                for action in (self.parent, self):
+                    action.repos = self.load_repos_and_meta()
+                    action._index = None
 
                 # Try to find the script path again after pulling
                 script_path = self.find_target_folder("script")

@@ -228,53 +228,9 @@ jobs:
         mlc rm repo mlcommons@mlperf-automations -f
         mlcr detect,cpu -j
 
-    - name: Test 26 - Test reindex command and verify index files are updated
+    - name: Test 26 - Test that reindex repairs damaged index files
       run: |
-        INDEX_SCRIPT="${HOME}/MLC/repos/index_script.json"
-        INDEX_CACHE="${HOME}/MLC/repos/index_cache.json"
-        INDEX_EXPERIMENT="${HOME}/MLC/repos/index_experiment.json"
-        
-        # Store initial modification times
-        if [ -f "$INDEX_SCRIPT" ]; then
-          BEFORE_SCRIPT=$(stat -c %Y "$INDEX_SCRIPT" 2>/dev/null || stat -f %m "$INDEX_SCRIPT" 2>/dev/null)
-        fi
-        if [ -f "$INDEX_CACHE" ]; then
-          BEFORE_CACHE=$(stat -c %Y "$INDEX_CACHE" 2>/dev/null || stat -f %m "$INDEX_CACHE" 2>/dev/null)
-        fi
-        if [ -f "$INDEX_EXPERIMENT" ]; then
-          BEFORE_EXPERIMENT=$(stat -c %Y "$INDEX_EXPERIMENT" 2>/dev/null || stat -f %m "$INDEX_EXPERIMENT" 2>/dev/null)
-        fi
-        
-        sleep 1
-        
-        # Test reindex all
-        mlc reindex
-        
-        # Verify all index files were updated
-        if [ -f "$INDEX_SCRIPT" ]; then
-          AFTER_SCRIPT=$(stat -c %Y "$INDEX_SCRIPT" 2>/dev/null || stat -f %m "$INDEX_SCRIPT" 2>/dev/null)
-          if [ "$BEFORE_SCRIPT" = "$AFTER_SCRIPT" ]; then
-            echo "index_script.json was not updated after 'mlc reindex'. Exiting with failure."
-            exit 1
-          fi
-        fi
-        
-        sleep 1
-        BEFORE_SCRIPT=$(stat -c %Y "$INDEX_SCRIPT" 2>/dev/null || stat -f %m "$INDEX_SCRIPT" 2>/dev/null)
-        
-        # Test reindex specific target
-        mlc reindex script
-        
-        AFTER_SCRIPT=$(stat -c %Y "$INDEX_SCRIPT" 2>/dev/null || stat -f %m "$INDEX_SCRIPT" 2>/dev/null)
-        if [ "$BEFORE_SCRIPT" = "$AFTER_SCRIPT" ]; then
-          echo "index_script.json was not updated after 'mlc reindex script'. Exiting with failure."
-          exit 1
-        fi
-        
-        # Test other reindex commands
-        mlc reindex all
-        mlc reindex cache
-        mlc reindex experiment
+        python .github/scripts/test_reindex.py
 
     - name: Test 27 - Test index handling when script/cache/repo is manually deleted
       run: |
