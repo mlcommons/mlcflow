@@ -218,8 +218,16 @@ class Action:
 
     def get_index(self):
         if self._index is None:
-            self._index = Index(self.repos_path, self.repos)
+            # Separate copies would miss entries added through each other
+            parent = getattr(self, 'parent', None)
+            self._index = parent.get_index() if parent else Index(
+                self.repos_path, self.repos)
         return self._index
+
+    def reload_index(self):
+        """Pick up index changes saved by other processes."""
+        if self._index is not None:
+            self._index.reload()
 
     def _item_from_index_entry(self, res, target_name):
         """Create an Item from an index entry and skip entries with invalid meta."""
