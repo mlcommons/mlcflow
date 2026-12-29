@@ -5,6 +5,7 @@ import yaml
 from .repo import Repo
 from datetime import datetime
 from .meta_schema import validate_meta
+from .utils import atomic_write_json
 from contextlib import contextmanager
 from filelock import FileLock, Timeout
 
@@ -110,8 +111,8 @@ class Index:
                 # logger.debug(f"Lock acquired at {lock_file} for Saving Modified Times")
 
                 # logger.debug(f"Saving modified times to {self.modified_times_file}")
-                with open(self.modified_times_file, "w") as f:
-                    json.dump(self.modified_times, f, indent=4)
+                atomic_write_json(
+                    self.modified_times_file, self.modified_times, indent=4)
 
         except Timeout:
             logger.warning(
@@ -570,10 +571,8 @@ class Index:
         merged.update({uid: current[uid] for uid in current if uid in own})
         entries = list(merged.values())
 
-        # Serialized before opening so that a failure cannot truncate the file
-        content = json.dumps(entries, indent=4, cls=CustomJSONEncoder)
-        with open(output_file, "w") as f:
-            f.write(content)
+        atomic_write_json(output_file, entries, indent=4,
+                          cls=CustomJSONEncoder)
 
         self.indices[folder_type] = entries
         self._synced[folder_type] = {

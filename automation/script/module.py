@@ -19,7 +19,8 @@ from utils import *
 from script.script_utils import *
 from script.cache_utils import *
 from script.cache_lock import (
-    acquire_cache_lock, cache_lock_path, get_lock_times, held_cache_locks,
+    acquire_cache_lock, cache_lock_path, get_lock_times, get_state_id,
+    held_cache_locks,
     note_cache_path, release_cache_locks, reload_script_cache)
 
 
@@ -980,9 +981,10 @@ class ScriptAutomation(Automation):
                     [t for t in r['cached_tags'] + meta.get('tags', [])
                      if not t.startswith('-')] + [meta['uid']])
                 outer_locks = held_cache_locks()
+                # --new builds its own entry anyway, so it need not wait
                 own_cache_entry = acquire_cache_lock(
-                    lock_path, rx['timeout'], rx['expiration'], logger,
-                    self.recursion_spaces)
+                    lock_path, 0 if new_cache_entry else rx['timeout'],
+                    rx['expiration'], logger, self.recursion_spaces)
 
                 if not new_cache_entry:
                     # The entry may have been finished since the first search
@@ -1045,6 +1047,28 @@ class ScriptAutomation(Automation):
                         self.recursion_spaces +
                         '    - Found cached script output: {}'.format(
                             found_cached_scripts[0].path))
+
+                if num_found_cached_scripts > 0 and renew:
+                    rx = get_lock_times(run_state)
+                    if rx['return'] > 0:
+                        return rx
+                    renew_item = found_cached_scripts[selection]
+                    state_id = get_state_id(renew_item.path)
+                    own_cache_entry = acquire_cache_lock(
+                        cache_lock_path(
+                            os.path.dirname(
+                                self.action_object.local_cache_path),
+                            ['renew', renew_item.meta['uid']]),
+                        rx['timeout'], rx['expiration'], logger,
+                        self.recursion_spaces)
+                    if not own_cache_entry:
+                        num_found_cached_scripts = 0
+                    elif get_state_id(renew_item.path) != state_id:
+                        logger.info(
+                            self.recursion_spaces +
+                            '  - Cache entry was just renewed by another mlc '
+                            'process, reusing it')
+                        renew = False
 
                 if num_found_cached_scripts > 0:
                     found_cached = True

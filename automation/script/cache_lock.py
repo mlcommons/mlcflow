@@ -120,6 +120,11 @@ def acquire_cache_lock(path, timeout, expiration, logger, prefix=''):
             # Not 0, so that a new owner has time to replace a stale owner file
             lock.acquire(timeout=min(1, timeout))
         except Timeout:
+            if timeout == 0:
+                logger.info(
+                    f"{prefix}  - Another mlc process is creating this cache "
+                    "entry. Creating a separate one.")
+                return False
             owner, idle = _read_owner(path, expiration)
             if idle > expiration:
                 logger.warning(
@@ -160,6 +165,17 @@ def release_cache_locks(keep):
         except OSError:
             pass
         lock.release()
+
+
+def get_state_id(cached_path):
+    """Identify the saved state of an entry, to see if it was replaced."""
+    try:
+        # Opened rather than stat'ed, as NFS clients may cache attributes
+        with open(os.path.join(cached_path, 'mlc-cached-state.json')) as f:
+            stat = os.fstat(f.fileno())
+            return stat.st_ino, stat.st_mtime_ns, stat.st_size
+    except OSError:
+        return None
 
 
 def reload_script_cache(self_module, script_item, script_tags, variation_tags):

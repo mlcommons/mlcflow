@@ -293,10 +293,70 @@ class TestParallelCacheCreation(unittest.TestCase):
         self.assertEqual(len(set(self._events('start'))), 2)
 
     def test_new_builds_again_in_its_own_folder(self):
-        self._tool(2)
+        self._tool(0, fail=self.hold)
         first = self._start('tool')
         self._wait_for_start()
-        self._finish(first, self._start('tool', '--new'))
+        second = self._start('tool', '--new')
+        self._wait_until(lambda: len(self._events('start')) == 2
+                         or second.poll() is not None)
+        self.assertIsNone(first.poll())
+        self._release()
+        _, out = self._finish(first, second)
+        self.assertNotIn('Waiting up to', out)
+        self.assertEqual(len(set(self._events('start'))), 2)
+
+    def test_run_waits_for_a_new_build(self):
+        self._tool(0, fail=self.hold)
+        first = self._start('tool', '--new')
+        self._wait_for_start()
+        second = self._start('tool')
+        self._release_once_waiting(second)
+        self._finish(first, second)
+        self.assertEqual(len(self._events('start')), 1)
+
+    def test_entry_built_with_new_is_complete_and_reused(self):
+        self._tool(0)
+        self._finish(self._start('tool', '--new'))
+        cache = os.path.join(self.repos, 'local', 'cache')
+        self.assertEqual(len(os.listdir(cache)), 1)
+        self._finish(self._start('tool'))
+        self.assertEqual(len(self._events('start')), 1)
+
+    def _renew_twice(self, extra=''):
+        self._tool(0, extra=extra, fail=self.hold)
+        self._release()
+        self._finish(self._start('tool'))
+        os.remove(self.release)
+        first = self._start('tool', '--renew')
+        self._wait_until(lambda: len(self._events('start')) == 2)
+        return first, self._start('tool', '--renew')
+
+    def test_parallel_renew_builds_once(self):
+        first, second = self._renew_twice()
+        self._release_once_waiting(second)
+        _, out = self._finish(first, second)
+        self.assertIn('just renewed by another mlc process', out)
+        self.assertEqual(len(self._events('start')), 2)
+        self.assertEqual(len(self._finished_entries()), 1)
+        self._finish(self._start('tool', '--renew'))
+        self.assertEqual(len(self._events('start')), 3)
+
+    def test_renew_takes_over_after_a_failed_renew(self):
+        first, second = self._renew_twice()
+        self._wait_until(lambda: 'Waiting up to' in self._output(second))
+        os.killpg(first.pid, signal.SIGKILL)
+        first.wait()
+        self._release()
+        self._finish(second)
+        self.assertEqual(len(self._events('end')), 2)
+        self.assertEqual(len(set(self._events('start'))), 1)
+
+    def test_renew_after_timeout_uses_a_separate_entry(self):
+        first, second = self._renew_twice('cache_lock_timeout: 1')
+        self._wait_until(lambda: len(self._events('start')) == 3
+                         or second.poll() is not None)
+        self._release()
+        self._finish(first, second)
         self.assertEqual(len(set(self._events('start'))), 2)
 
     def test_invalid_timeout_is_reported(self):
